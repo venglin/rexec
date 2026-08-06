@@ -1,0 +1,306 @@
+.\" (c) 2000-2026 Przemyslaw Frasunek <przemyslaw@frasunek.com>
+.\"
+.Dd August 6, 2026
+.Dt REXEC 4
+.Os
+.Sh NAME
+.Nm rexec
+.Nd kernel module restricting execution of user owned binaries
+.Sh SYNOPSIS
+To load the module at boot time, place the following line in
+.Xr loader.conf 5 :
+.Bd -literal -offset indent
+rexec_load="YES"
+.Ed
+.Pp
+Tunables may be set in the same file:
+.Bd -literal -offset indent
+security.rexec.exec_group="666"
+security.rexec.max_bin_uid="999"
+security.rexec.logall="-1"
+security.rexec.logargs="1"
+.Ed
+.Sh DESCRIPTION
+The
+.Nm
+module intercepts the
+.Xr execve 2
+and
+.Xr fexecve 2
+system calls and refuses to run binaries that are owned by an unprivileged
+user.
+It is meant for multi-user systems where the administrator wants the users to
+be limited to the software that has been installed for them, typically to keep
+them from running downloaded exploits, network scanners, cryptocurrency miners
+and the like.
+Every denied attempt, and optionally every successful one, is logged through
+.Xr syslog 3
+at
+.Dv LOG_INFO .
+.Pp
+A process is exempt from the policy, and its executions are never denied, if
+either of the following is true:
+.Bl -bullet -offset indent
+.It
+its real user ID is 0, or
+.It
+its group set contains the group given by
+.Va security.rexec.exec_group .
+.El
+.Pp
+The real, not the effective, user ID is used on purpose, so that a set-user-ID
+binary run by an unprivileged user does not become a way of executing
+arbitrary code.
+.Pp
+For every other process the module looks up the file that is about to be
+executed and compares its owner with
+.Va security.rexec.max_bin_uid .
+If the file is owned by a larger user ID, the system call fails with
+.Er EACCES
+and the attempt is logged.
+The intent is that all system UIDs are below the limit and all real users are
+above it, so that users may run the software shipped with the system and the
+packages installed by the administrator, but not the binaries they have
+created themselves.
+.Pp
+In addition, all environment variables starting with
+.Ql LD_
+are removed from the environment of a restricted process before the image is
+activated.
+Without this, a user could still get its own code to run by preloading a
+shared object into a binary that is allowed to execute, see
+.Xr rtld 1 .
+.Sh SYSCTL VARIABLES
+All variables can be set at run time with
+.Xr sysctl 8
+and at boot time in
+.Xr loader.conf 5 .
+.Bl -tag -width indent
+.It Va security.rexec.exec_group
+.Pq default Ql 666
+Group whose members are exempt from the policy.
+.It Va security.rexec.max_bin_uid
+.Pq default Ql 999
+Highest user ID a binary may be owned by while remaining executable by a
+restricted process.
+.It Va security.rexec.logall
+.Pq default Ql -1
+Controls which executions are logged:
+a negative value logs denied executions only,
+zero logs every execution by a restricted process,
+a positive value logs every execution on the system, including those of
+.Li root .
+.It Va security.rexec.logargs
+.Pq default Ql 1
+When non-zero, the argument vector is included in the log line, truncated to
+512 characters.
+Characters outside of printable ASCII are replaced with a question mark so
+that a process can not forge log lines.
+.El
+.Sh KERNEL VERSION
+The module is built against the kernel source tree in
+.Pa /usr/src
+and rides on interfaces that are internal to the kernel.
+Those interfaces change between releases, and have changed inside a stable
+branch:
+.Fn exec_copyin_args
+lost an argument in
+.Fx 14.4 .
+A module built against a tree that does not describe the running kernel is
+therefore not merely stale, it is actively dangerous.
+.Pp
+Two things guard against this.
+The
+.Pa Makefile
+compares
+.Va kern.osreldate
+with
+.Dv __FreeBSD_version
+of the source tree and refuses to build on a mismatch, which can be overridden
+with
+.Va NO_KERNEL_VERSION_CHECK .
+The module itself compares the same two values when it is loaded and refuses
+to load if they describe different releases, which cannot be overridden at run
+time, only by building with
+.Va -DREXEC_NO_VERSION_CHECK .
+.Pp
+Update
+.Pa /usr/src
+and rebuild the module whenever the kernel is updated.
+.Sh IMPLEMENTATION NOTES
+The module replaces the
+.Va sy_call
+pointers of the
+.Dv SYS_execve
+and
+.Dv SYS_fexecve
+entries of the system call table.
+The replacement functions mirror
+.Fn sys_execve
+and
+.Fn sys_fexecve
+from
+.Pa sys/kern/kern_exec.c :
+they call
+.Fn exec_copyin_args
+first and apply the policy to the resulting
+.Vt struct image_args ,
+that is, to the path, the arguments and the environment after the kernel has
+copied them out of the address space of the calling process.
+The very same copy is then passed to
+.Fn kern_execve ,
+so a second thread of the calling process can not change the path or the
+environment between the check and the execution.
+.Pp
+While the module is loaded, both system call table entries are marked as
+reference counted
+.Pq Dv SY_THR_STATIC No is cleared ,
+which makes the kernel account for the threads that are inside them.
+Unloading waits for the entries to become idle before the module text is
+freed and fails with
+.Er EBUSY
+if that does not happen within about five seconds.
+The flag is intentionally not restored on unload, because returning an entry
+to the static state requires draining it through
+.Dv SY_THR_ABSENT ,
+during which concurrent
+.Xr execve 2
+calls would fail with
+.Er ENOSYS
+and a
+.Dv SIGSYS .
+The cost of the reference counted entry is a pair of atomic operations per
+image activation.
+.Sh EXAMPLES
+Restrict everybody except
+.Li root
+and the members of group
+.Li wheel ,
+and account for a system where all real users have UIDs of 1000 and above:
+.Bd -literal -offset indent
+sysctl security.rexec.exec_group=0
+sysctl security.rexec.max_bin_uid=999
+.Ed
+.Pp
+Log every execution on the system together with its arguments:
+.Bd -literal -offset indent
+sysctl security.rexec.logall=1
+sysctl security.rexec.logargs=1
+.Ed
+.Pp
+A denied execution produces a line such as:
+.Bd -literal -offset indent
+rexec: Permission denied: [/home/user/exploit] ./exploit -v \e
+    (called by sh [4711]) (uid=1001, gid=1001, euid=1001, egid=1001)
+.Ed
+.Sh SEE ALSO
+.Xr rtld 1 ,
+.Xr execve 2 ,
+.Xr fexecve 2 ,
+.Xr mac 4 ,
+.Xr mac_bsdextended 4 ,
+.Xr kldload 8 ,
+.Xr sysctl 8
+.Sh HISTORY
+The
+.Nm
+module first appeared in 2000 and has been maintained for every major
+.Fx
+release since.
+Version 1.3 added support for
+.Fx 14 ,
+interception of
+.Xr fexecve 2
+and drained unloading.
+.Sh AUTHORS
+.An -nosplit
+.An Przemyslaw Frasunek Aq Mt przemyslaw@frasunek.com ,
+based on earlier work by
+.An Zbyszek Sobiecki Aq Mt kodzak@mtl.pl
+and
+.An Pawel Jakub Dawidek Aq Mt nick@garage.freebsd.pl .
+.Sh CAVEATS
+The module restricts the execution of binaries, not the execution of code.
+A restricted user may still run scripts through an interpreter that is
+installed on the system, since in that case the file being executed is the
+interpreter itself.
+Where this matters, the interpreters have to be restricted by other means.
+.Pp
+Only the native
+.Fx
+ABI is intercepted.
+If the kernel provides another ABI, such as
+.Dv COMPAT_FREEBSD32
+or the Linux emulation, a process that already runs under that ABI executes
+through a different system call table and is not subject to the policy.
+Do not run untrusted users on a system that offers foreign ABIs together with
+executables for them.
+.Pp
+The owner of the file is checked in a lookup of its own, a moment before
+.Fn kern_execve
+looks the same path up again.
+A user able to run code that renames files while another thread calls
+.Xr execve 2
+can therefore still win the race.
+Closing this window is only possible from inside the image activator, that
+is, from a
+.Xr mac 4
+policy.
+.Pp
+For
+.Xr fexecve 2
+the descriptor is resolved twice as well, so the same reasoning applies to a
+descriptor that is replaced between the check and the execution.
+.Pp
+Only the file named in the system call is checked.
+When that file is a
+.Ql #!
+script, the interpreter named on its first line is resolved inside the image
+activator, without another
+.Xr execve 2 ,
+and is therefore never seen by the module.
+A script that the policy allows, because it belongs to a system UID, will run
+its interpreter even if the interpreter belongs to a user.
+This is only reachable when a file owned by a system UID names an interpreter
+in a directory that a user can write to, which is a misconfiguration in its
+own right, but it does mean the module cannot be relied upon to protect an
+installation whose
+.Pa /usr/local/bin
+is user writable.
+.Pp
+Denying execution relies on the file being owned by an unprivileged user.
+A file system that is under the control of the user, such as one mounted from
+an image by
+.Va vfs.usermount ,
+or an NFS export that does not squash remote UIDs, defeats the policy.
+Keep
+.Va vfs.usermount
+set to zero.
+.Pp
+When the kernel is built with
+.Cd options AUDIT
+and auditing of the process class is enabled, successful executions are
+recorded in the audit trail as
+.Ql return,failure : Unknown error: 201 ,
+that is, with the internal
+.Er EJUSTRETURN
+status.
+An out of tree module does not see the kernel option headers, so the early
+audit commit that
+.Fn sys_execve
+performs is compiled out of the hook and the record is committed at the normal
+system call exit point instead.
+Building the module against a configured kernel, with
+.Bd -literal -offset indent
+make KERNBUILDDIR=/usr/obj/usr/src/amd64.amd64/sys/GENERIC
+.Ed
+.Pp
+restores the correct return value in the audit trail.
+.Pp
+If a process is destroyed while it is activating an image, which the kernel
+does by calling
+.Fn exit1
+without returning, the thread accounting used by unloading is left off by one
+and the module refuses to be unloaded until the next reboot.
+The same limitation applies to every dynamically registered system call in
+.Fx .

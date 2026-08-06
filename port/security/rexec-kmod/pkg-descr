@@ -1,0 +1,17 @@
+rexec is a kernel module for multi-user systems that refuses to execute
+binaries owned by unprivileged users, and logs every execution attempt.
+
+It intercepts execve(2) and fexecve(2).  A process whose real UID is 0, or
+whose group set contains the configured group, is exempt.  For every other
+process the owner of the file being executed is compared against a
+configurable UID limit, and execution is denied when the file belongs to a
+regular user.  All LD_* variables are also removed from the environment of a
+restricted process, so that it cannot preload its own shared object into a
+binary it is allowed to run.
+
+The intent is that users may run the software that came with the system and
+the packages installed by the administrator, but not the binaries they have
+brought in themselves.
+
+The module rides on internal kernel interfaces and has to be rebuilt for the
+release it runs on; it refuses to load on a kernel it was not built for.
