@@ -234,8 +234,7 @@ changing the policy:
 | --- | --- |
 | December 2000 | first version, FreeBSD 4.2, `lagoon.freebsd.lublin.pl` |
 | 2002–2003 | contributions by Paweł Jakub Dawidek |
-| 1.2 | sponsored by [INTEN](http://www.inten.pl/) (Jarosław Granat) |
-| 2021 | rebuilt for FreeBSD 13 (`NDINIT()`, `struct sysent` layout) |
+| 1.2, 2021 | FreeBSD 13 (`NDINIT()`, `struct sysent` layout), sponsored by [INTEN](http://www.inten.pl/) (Jarosław Granat) |
 | 1.3, 2026 | FreeBSD 14, `fexecve(2)`, no user memory dereferences, drained unload |
 
 The original `execve()` hook was based on work by Zbyszek Sobiecki.
