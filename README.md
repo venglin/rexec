@@ -282,6 +282,9 @@ kernel, which is exactly the practice 1.3 had to remove from the code that did
 survive. The current module deliberately does one thing: decide whether an
 image may be executed at all, and say so in the log.
 
+Both releases are preserved in [`historic/`](historic/), unpacked as they came
+off SourceForge, since the project and its CVS repository no longer exist.
+
 ### The bug 1.1 fixed
 
 1.0 checked ownership and set `ret = EACCES`, but did not leave the function:

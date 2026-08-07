@@ -1,0 +1,44 @@
+--
+
+[ rexec v1.0 -- rectricted execve() ]
+
+--
+
+I. SYSTEM REQUIREMENTS
+
+  Rexec is FreeBSD 4.x KLD, it won't run on FreeBSD 3.x nor other BSDish
+  systems.
+
+  To compile it, you must have kernel sources installed.
+
+--
+
+II. DESCRIPTION
+
+  Features of rexec:
+
+    - execve() syscall logging
+    - implementation of selective noexec (thanks to kodzak@mtl.pl)
+    - denying LD_* environment variables
+
+  When program is running sets[ug]id or with superuser privileges:
+
+    - execve() argument length limiting
+    - execve() number of arguments limiting
+    - filtering restricted characters in arguments
+    - passing only known environment variables
+    - limiting length of environment variables
+    - limiting number of environment variables
+    - filtering restricted characters in environment variables
+    - (optional) dropping sets[ug]id privileges when running external binary
+
+--
+
+III. INSTALLATION
+
+  $ make
+  # make install
+  # make load
+
+Authors: Przemys³aw Frasunek <venglin@freebsd.lublin.pl>
+         Zbyszek Sobiecki <kodzak@mtl.pl> [module design, selective noexec]
