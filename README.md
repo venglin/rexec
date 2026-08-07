@@ -219,9 +219,27 @@ The `mac(4)`-based alternative mentioned above would remove the remaining
 races and cover the foreign ABIs; it is a bigger change than 1.3 set out to
 make.
 
+## History
+
+`rexec` was written in December 2000, for FreeBSD 4.2, to protect the shell
+server `lagoon.freebsd.lublin.pl` — a multi-user machine where the problem was
+exactly the one the module still solves: accounts that need a shell, but have
+no business running binaries they brought in themselves.
+
+It has been carried forward across every major release since, which over
+twenty-five years has mostly meant chasing the kernel's internals rather than
+changing the policy:
+
+| | |
+| --- | --- |
+| December 2000 | first version, FreeBSD 4.2, `lagoon.freebsd.lublin.pl` |
+| 2002–2003 | contributions by Paweł Jakub Dawidek |
+| 1.2 | sponsored by [INTEN](http://www.inten.pl/) (Jarosław Granat) |
+| 2021 | rebuilt for FreeBSD 13 (`NDINIT()`, `struct sysent` layout) |
+| 1.3, 2026 | FreeBSD 14, `fexecve(2)`, no user memory dereferences, drained unload |
+
+The original `execve()` hook was based on work by Zbyszek Sobiecki.
+
 ## Licence
 
 Three clause BSD, see [LICENSE](LICENSE).
-
-Version 1.2 was sponsored by [INTEN](http://www.inten.pl/) (Jarosław Granat).
-Based on earlier work by Zbyszek Sobiecki and Paweł Jakub Dawidek.
