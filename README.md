@@ -233,11 +233,82 @@ changing the policy:
 | | |
 | --- | --- |
 | December 2000 | first version, FreeBSD 4.2, `lagoon.freebsd.lublin.pl` |
-| 2002–2003 | contributions by Paweł Jakub Dawidek |
+| May 2001 | imported into CVS; all pointers coming from user space are validated, closing a hole that let a caller modify an arbitrary chunk of kernel memory |
+| September 2001 | environment removal rewritten to behave like `unsetenv()`, same fix in the `LD_*` stripping routine |
+| January 2002 | `sysctl` configuration, selective logging and selective set[ug]id dropping (Paweł Jakub Dawidek); jail-aware root check |
+| 1.0, February 2002 | first SourceForge release, in the `cerber` project |
+| 1.1, August 2002 | noexec bypass fixed (Paweł Jakub Dawidek) |
 | 1.2, 2021 | FreeBSD 13 (`NDINIT()`, `struct sysent` layout), sponsored by [INTEN](http://www.inten.pl/) (Jarosław Granat) |
 | 1.3, 2026 | FreeBSD 14, `fexecve(2)`, no user memory dereferences, drained unload |
 
-The original `execve()` hook was based on work by Zbyszek Sobiecki.
+The module design and the selective noexec mechanism came from Zbyszek
+Sobiecki.
+
+### What 1.0 and 1.1 did
+
+The two SourceForge releases were considerably wider in scope than what
+survives today. Alongside the ownership policy and the `LD_*` stripping, they
+carried a hardening layer aimed at the exploitation technique of the day —
+stuffing shellcode into the argument vector or the environment of a privileged
+program. It engaged when the caller was running as root or was already
+set[ug]id, and a second, "last chance" pass covered the remaining case of an
+unprivileged process executing a set[ug]id file. For those execs `rexec` would:
+
+* refuse, with `EPERM`, an argument longer than `rexec.maxarglen` (512) or more
+  than `rexec.maxargs` (64) of them;
+* push every argument through a 256-entry remap table, in place: control
+  characters became `_`, and any byte with the high bit set truncated the
+  argument there. With `rexec.checkargs` on, a truncation or more than
+  `rexec.maxremap` (32) substitutions denied the exec outright;
+* drop every environment variable outside a whitelist — `PATH`, `TERM`, `USER`,
+  `LOGNAME`, `ROWS`, `COLUMNS`, `SHELL`, `HOME`, `HOST`, `PAGER`, `DISPLAY` and
+  nothing else — and subject the survivors to a per-variable length cap and the
+  same character validation;
+* optionally drop the set[ug]id credentials when a set-user-ID program executed
+  an external binary (`rexec.extsuid`), governed by a `rexec.allow` string of
+  `:caller:binary:` pairs — the escape hatch existed because the blanket
+  version broke `passwd(1)`.
+
+The knobs lived in a top level `rexec.*` `sysctl` tree rather than under
+`security.`, and included `rexec.checkjail`, which decided whether root inside
+a jail counted as root for the exemption.
+
+None of this survives into 1.2 or 1.3. It was written for a world of `setuid`
+binaries with `sprintf()` in them, and the defenses it improvised in the kernel
+— rewriting a process's arguments and environment underneath it — are the sort
+of thing that today either belongs in the binaries themselves or is handled by
+the platform. They were also implemented by editing user space memory from the
+kernel, which is exactly the practice 1.3 had to remove from the code that did
+survive. The current module deliberately does one thing: decide whether an
+image may be executed at all, and say so in the log.
+
+### The bug 1.1 fixed
+
+1.0 checked ownership and set `ret = EACCES`, but did not leave the function:
+
+```c
+        if (!allow && (va.va_uid > MAX_BIN_UID))
+        {
+                log(LOG_INFO, "... Permission denied.\n", buf);
+                ret = EACCES;
+        }                               /* <- 1.1 adds "goto error;" here */
+
+        /* calling set[ug]id? */
+        if ((va.va_mode & VSUID) || (va.va_mode & VSGID))
+                if ((ret = sanity_sugid(p, ea, buf)))
+                        return ret;
+```
+
+If the denied file also happened to be set[ug]id, and its arguments passed the
+sanity checks, `sanity_sugid()` returned zero **into the same `ret`** that was
+carrying the denial, and the function went on to call the real `execve()`. In
+other words, on 1.0 a user could run their own binary regardless of the policy
+simply by doing `chmod u+s` on it — the one file attribute an unprivileged user
+is free to set on their own files. 1.1 fixed it with a single `goto error`.
+
+That early exit path has a second, unfixed defect worth noting for anyone
+reading the old code: the `return ret` in the set[ug]id branch bypasses the
+`error:` label, so it returns with the vnode still locked and referenced.
 
 ## Licence
 
