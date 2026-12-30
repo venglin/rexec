@@ -1,5 +1,5 @@
 /*
- * rexec 1.3
+ * rexec 1.4
  * noexec mechanism and execve() logging
  *
  * (c) 2000-2026 Przemyslaw Frasunek <przemyslaw@frasunek.com>
@@ -16,6 +16,9 @@
  * which removes a class of races and page faults present in 1.2.  fexecve(2)
  * is intercepted as well, and unloading the module drains in-flight calls
  * instead of hoping for the best.
+ *
+ * Version 1.4 closes two ways around the policy that 1.3 left open:
+ * __mac_execve(), and any of the calls with a NULL path.
  */
 
 #include <sys/param.h>
@@ -74,7 +77,7 @@ rexec_copyin_args(struct image_args *args, const char *fname, char **argv,
 
 	if (REXEC_COPYIN_ARGS_HAS_SEG) {
 		/*
-		 * fname is NULL exactly for fexecve(2), which is where the
+		 * fname is NULL for fexecve(2), which is where the
 		 * old sys_fexecve() passed UIO_SYSSPACE.
 		 */
 		return (((rexec_copyin_seg_t *)exec_copyin_args)(args, fname,
@@ -93,7 +96,11 @@ static u_int	rexec_sysctl_max_bin_uid = REXEC_MAX_BIN_UID;
 /* Saved system call table entries, valid while rexec_hooked is true. */
 static sy_call_t	*rexec_orig_execve;
 static sy_call_t	*rexec_orig_fexecve;
+static sy_call_t	*rexec_orig_mac_execve;
 static bool		 rexec_hooked;
+
+/* Whether the running kernel has "options MAC", see rexec_mac_present(). */
+static bool		 rexec_mac;
 
 /* Number of threads currently executing inside one of the hooks. */
 static volatile u_int	 rexec_busy;
@@ -302,6 +309,14 @@ rexec_policy(struct thread *td, struct image_args *args, bool byfd)
 	const char *what;
 	bool denied;
 
+	/*
+	 * A NULL path is not an error to the kernel.  do_execve() runs the
+	 * file open as args->fd then, which is descriptor zero unless
+	 * fexecve(2) has set it, so that is the file to be checked.
+	 */
+	if (args->fname == NULL)
+		byfd = true;
+
 	denied = false;
 	if (byfd) {
 		snprintf(fdbuf, sizeof(fdbuf), "fd %d", args->fd);
@@ -326,7 +341,7 @@ rexec_policy(struct thread *td, struct image_args *args, bool byfd)
 }
 
 /*
- * The hooks.  Both mirror their counterparts in sys/kern/kern_exec.c, with
+ * The hooks.  They mirror their counterparts in sys/kern/kern_exec.c, with
  * the policy inserted between exec_copyin_args() and kern_execve(), where
  * the path, the arguments and the environment are already in kernel memory
  * and can no longer be changed behind our back by another thread.
@@ -397,9 +412,67 @@ rexec_fexecve(struct thread *td, struct fexecve_args *uap)
 }
 
 /*
+ * With a NULL label this is a plain execve(2) under another number, which
+ * needs no privilege, so it has to be subject to the very same policy.
+ */
+static int
+rexec_mac_execve(struct thread *td, struct __mac_execve_args *uap)
+{
+	struct image_args args;
+	struct vmspace *oldvmspace;
+	int error;
+
+	if (!rexec_mac)
+		return (ENOSYS);
+
+	atomic_add_int(&rexec_busy, 1);
+
+	error = pre_execve(td, &oldvmspace);
+	if (error != 0) {
+		atomic_subtract_int(&rexec_busy, 1);
+		return (error);
+	}
+
+	error = rexec_copyin_args(&args, uap->fname, uap->argv, uap->envv);
+	if (error == 0) {
+		error = rexec_policy(td, &args, false);
+		if (error == 0)
+			error = kern_execve(td, &args, uap->mac_p, oldvmspace);
+		else
+			exec_free_args(&args);
+	}
+
+	post_execve(td, error, oldvmspace);
+	AUDIT_SYSCALL_EXIT(error == EJUSTRETURN ? 0 : error, td);
+
+	atomic_subtract_int(&rexec_busy, 1);
+
+	return (error);
+}
+
+/*
+ * sys___mac_execve() is compiled down to ENOSYS in a kernel without "options
+ * MAC", and the hook has to follow suit: kern_execve() of such a kernel would
+ * silently ignore the label.  The MAC macro is of no use here, since a build
+ * without KERNBUILDDIR defines it no matter what the kernel was configured with
+ * (sys/conf/config.mk), so the running kernel is asked instead.
+ */
+static bool
+rexec_mac_present(void)
+{
+	size_t len;
+	u_int version;
+
+	len = sizeof(version);
+
+	return (kernel_sysctlbyname(curthread, "security.mac.version",
+	    &version, &len, NULL, 0, NULL, 0) == 0);
+}
+
+/*
  * System call table surgery.
  *
- * Both entries are made reference counted (SY_THR_STATIC is cleared) while
+ * All entries are made reference counted (SY_THR_STATIC is cleared) while
  * the module is loaded, which makes the kernel bracket every call with
  * syscall_thread_enter()/syscall_thread_exit().  Together with rexec_busy
  * that gives kldunload(8) a way to tell whether anybody is still inside the
@@ -422,10 +495,13 @@ rexec_hook(void)
 {
 	struct sysent *se;
 	int i;
-	static const int calls[] = { SYS_execve, SYS_fexecve };
+	static const int calls[] = { SYS_execve, SYS_fexecve,
+	    SYS___mac_execve };
 
 	rexec_orig_execve = sysent[SYS_execve].sy_call;
 	rexec_orig_fexecve = sysent[SYS_fexecve].sy_call;
+	rexec_orig_mac_execve = sysent[SYS___mac_execve].sy_call;
+	rexec_mac = rexec_mac_present();
 
 	for (i = 0; i < nitems(calls); i++) {
 		se = &sysent[calls[i]];
@@ -441,6 +517,7 @@ rexec_hook(void)
 
 	rexec_sysent_call(SYS_execve, (sy_call_t *)rexec_execve);
 	rexec_sysent_call(SYS_fexecve, (sy_call_t *)rexec_fexecve);
+	rexec_sysent_call(SYS___mac_execve, (sy_call_t *)rexec_mac_execve);
 	rexec_hooked = true;
 }
 
@@ -448,7 +525,8 @@ static bool
 rexec_idle(void)
 {
 	int i;
-	static const int calls[] = { SYS_execve, SYS_fexecve };
+	static const int calls[] = { SYS_execve, SYS_fexecve,
+	    SYS___mac_execve };
 
 	if (atomic_load_acq_int(&rexec_busy) != 0)
 		return (false);
@@ -469,6 +547,7 @@ rexec_unhook(void)
 
 	rexec_sysent_call(SYS_execve, rexec_orig_execve);
 	rexec_sysent_call(SYS_fexecve, rexec_orig_fexecve);
+	rexec_sysent_call(SYS___mac_execve, rexec_orig_mac_execve);
 
 	for (i = 0; i < REXEC_DRAIN_TRIES; i++) {
 		if (rexec_idle()) {
@@ -485,6 +564,7 @@ rexec_unhook(void)
 	 */
 	rexec_sysent_call(SYS_execve, (sy_call_t *)rexec_execve);
 	rexec_sysent_call(SYS_fexecve, (sy_call_t *)rexec_fexecve);
+	rexec_sysent_call(SYS___mac_execve, (sy_call_t *)rexec_mac_execve);
 
 	return (EBUSY);
 }

@@ -1,9 +1,9 @@
 rexec is a kernel module for multi-user systems that refuses to execute
 binaries owned by unprivileged users, and logs every execution attempt.
 
-It intercepts execve(2) and fexecve(2).  A process whose real UID is 0, or
-whose group set contains the configured group, is exempt.  For every other
-process the owner of the file being executed is compared against a
+It intercepts execve(2), fexecve(2) and __mac_execve().  A process whose real
+UID is 0, or whose group set contains the configured group, is exempt.  For
+every other process the owner of the file being executed is compared against a
 configurable UID limit, and execution is denied when the file belongs to a
 regular user.  All LD_* variables are also removed from the environment of a
 restricted process, so that it cannot preload its own shared object into a
