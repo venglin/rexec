@@ -2,11 +2,11 @@
 
 Restrictive `execve()` kernel module for FreeBSD.
 
-`rexec` intercepts `execve(2)` and `fexecve(2)` and refuses to run binaries
-owned by unprivileged users. It is meant for multi-user systems (shared
-shells, hosting, jump hosts) where users should be limited to the software the
-administrator has installed, and where every execution attempt should be
-logged.
+`rexec` intercepts `execve(2)`, `fexecve(2)` and `__mac_execve()` and refuses
+to run binaries owned by unprivileged users. It is meant for multi-user systems
+(shared shells, hosting, jump hosts) where users should be limited to the
+software the administrator has installed, and where every execution attempt
+should be logged.
 
 Supported releases: **FreeBSD 13.x and 14.x**.
 
@@ -32,7 +32,8 @@ Every other process is **restricted**:
 
 1. The file to be executed is looked up and its owner compared against
    `security.rexec.max_bin_uid` (999 by default). A file owned by a higher UID
-   is refused with `EACCES`.
+   is refused with `EACCES`. If the path is `NULL`, the kernel executes the file
+   open as descriptor 0, and that file is the one checked.
 2. All `LD_*` variables are removed from the environment, so that a user
    cannot preload its own shared object into a binary it is allowed to run.
 3. The attempt is logged according to `security.rexec.logall` and
@@ -164,6 +165,18 @@ documented in more detail in the CAVEATS section of the manual page:
   not see the kernel option headers. Build with
   `make KERNBUILDDIR=/usr/obj/usr/src/amd64.amd64/sys/GENERIC` if that matters.
 
+## Changes in 1.4
+
+Closes two ways around the policy. The policy itself is unchanged.
+
+* **Hooks `__mac_execve()`**, which 1.3 left open. With a `NULL` label it is a
+  plain `execve(2)` that needs no privilege, so `mac_execve(path, argv, envv,
+  NULL)` bypassed the module entirely on every kernel with `options MAC`, which
+  `GENERIC` has. Without that option the call keeps failing with `ENOSYS`.
+* **Checks descriptor 0 when the path is `NULL`.** The kernel does not reject
+  `execve(NULL, argv, envv)`, it executes the file open as descriptor 0, while
+  the policy saw no path and let the call through without a log line.
+
 ## Changes in 1.3
 
 Version 1.2 does not build on FreeBSD 14 and misbehaves on recent kernels.
@@ -240,6 +253,7 @@ changing the policy:
 | 1.1, August 2002 | noexec bypass fixed (Paweł Jakub Dawidek) |
 | 1.2, 2021 | FreeBSD 13 (`NDINIT()`, `struct sysent` layout), sponsored by [INTEN](http://www.inten.pl/) (Jarosław Granat) |
 | 1.3, 2026 | FreeBSD 14, `fexecve(2)`, no user memory dereferences, drained unload |
+| 1.4, 2026 | `__mac_execve()` and `NULL` path bypasses closed |
 
 The module design and the selective noexec mechanism came from Zbyszek
 Sobiecki.

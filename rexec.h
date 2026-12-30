@@ -1,5 +1,5 @@
 /*
- * rexec 1.3
+ * rexec 1.4
  * Compile time defaults and kernel version compatibility glue.
  *
  * (c) 2000-2026 Przemyslaw Frasunek <przemyslaw@frasunek.com>
